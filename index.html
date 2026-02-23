@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=800">
+  <title>Don't Press Anything</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #050508;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      user-select: none;
+    }
+
+    #title {
+      color: #252535; /* overridden below */
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      letter-spacing: 5px;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+    }
+
+    #game-wrap {
+      position: relative;
+    }
+
+    /* CRT scanline overlay */
+    #game-wrap::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0, 0, 0, 0.07) 2px,
+        rgba(0, 0, 0, 0.07) 4px
+      );
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #game-container canvas {
+      display: block;
+    }
+
+    #header {
+      text-align: center;
+      margin-bottom: 10px;
+    }
+
+    #title {
+      color: #7070a0;
+      font-family: 'Courier New', monospace;
+      font-size: 13px;
+      letter-spacing: 5px;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    #subtitle {
+      color: #44445a;
+      font-family: 'Courier New', monospace;
+      font-size: 10px;
+      letter-spacing: 2px;
+    }
+
+    #hint {
+      color: #50506a;
+      font-family: 'Courier New', monospace;
+      font-size: 11px;
+      letter-spacing: 3px;
+      margin-top: 10px;
+      text-align: center;
+      transition: color 0.4s;
+    }
+
+    #crisis {
+      color: #3a3a50;
+      font-family: 'Courier New', monospace;
+      font-size: 10px;
+      letter-spacing: 1px;
+      margin-top: 8px;
+      text-align: center;
+    }
+
+    #crisis a {
+      color: #5a5a80;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div id="header">
+    <div id="title">don't press anything</div>
+    <div id="subtitle">a dark humor stress toy for bad days &nbsp;·&nbsp; not a real therapist</div>
+  </div>
+  <div id="game-wrap">
+    <div id="game-container"></div>
+  </div>
+  <div id="hint">click or press any key</div>
+  <div id="crisis">if you're struggling for real &nbsp;→&nbsp; <a href="https://988lifeline.org" target="_blank">988lifeline.org</a> &nbsp;or text/call 988</div>
+
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
