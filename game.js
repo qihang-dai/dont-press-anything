@@ -45,10 +45,10 @@ const DISSOC_PER_SHOT = 0.38;
 const DISSOC_DECAY    = 0.20;
 
 // Relief mode
-const CHARGE_SPEED      = 0.65;
-const RELIEF_SWAY_FREQ  = 0.35;
-const RELIEF_SWAY_AMP   = 0.30;  // visible sway (±12px at temple)
-const RELIEF_MISS_CHANCE = 0.08; // 8% random miss for drama
+const CHARGE_SPEED       = 0.65;
+const RELIEF_SWAY_FREQ   = 0.75;  // Hz — one full swing every ~1.3s (was 0.35)
+const RELIEF_SWAY_AMP    = 0.55;  // normalized → ±22px at temple (was 0.30)
+const RELIEF_MISS_CHANCE = 0.08;  // 8% random miss for drama
 
 // Boss mode
 const BOSS_MAX_HP       = 5;
@@ -73,7 +73,6 @@ let wobbleAngle     = 0;
 let reliefSwayAngle = 0;
 let raiseHeld       = false;
 let lowerHeld       = false;
-let chargeHeld      = false;
 let lastPtrDown     = 0;
 let missTrails      = [];
 let bloodSpots      = [];
@@ -113,6 +112,7 @@ const a = {
   deflect:     0,   // boss shield deflect flash
   shootRecoil: 0,   // recoil kick on fire (relief mode)
   deathStyle:  0,   // 0=slump 1=snapback 2=collapse 3=blowout
+  headJolt:    0,   // lateral snap on bullet impact
 };
 
 // ─── Scene objects ────────────────────────────────────────────────────────────
@@ -201,15 +201,18 @@ function create() {
   this.input.on('pointerdown', onPointerDown);
   this.input.on('pointerup',   onPointerUp);
 
-  this.input.keyboard.on('keydown-J', () => { raiseHeld = true; });
-  this.input.keyboard.on('keyup-J',   () => { raiseHeld = false; });
-  this.input.keyboard.on('keydown-K', startCharge);
-  this.input.keyboard.on('keyup-K',   releaseCharge);
-  this.input.keyboard.on('keydown-L', startLower);
-
-  this.input.keyboard.on('keydown-ONE',   () => setMode('relief'));
-  this.input.keyboard.on('keydown-TWO',   () => setMode('music'));
-  this.input.keyboard.on('keydown-THREE', () => setMode('boss'));
+  this.input.keyboard.on('keydown', (evt) => {
+    if (evt.key === '1') { setMode('relief'); return; }
+    if (evt.key === '2') { setMode('music');  return; }
+    if (evt.key === '3') { setMode('boss');   return; }
+    if (evt.altKey || evt.ctrlKey || evt.metaKey) return;
+    raiseHeld = true;
+  });
+  this.input.keyboard.on('keyup', () => {
+    if (!raiseHeld) return;
+    raiseHeld = false;
+    onRelease();
+  });
 
   updateHint();
   startTyping();
@@ -232,7 +235,7 @@ function update(_time, delta) {
       sc.tweens.killTweensOf(a);
       sc.tweens.add({
         targets: a,
-        headTilt: 0, slump: 0, blood: 0,
+        headTilt: 0, slump: 0, blood: 0, headJolt: 0,
         headGone: 0, headFlyX: 0, headFlyY: 0, headFlyRot: 0,
         duration: 180, ease: 'Back.easeOut',
       });
@@ -252,7 +255,7 @@ function update(_time, delta) {
 
   // ── Lower gun ─────────────────────────────────────────────────────────────
   if (lowerHeld) {
-    if (chargeHeld) { chargeHeld = false; a.chargeLevel = 0; }
+    a.chargeLevel = 0;
     a.gunHeight = Math.max(0, a.gunHeight - LOWER_SPEED * dt);
     if (a.gunHeight <= 0) { lowerHeld = false; returnToIdle(); return; }
   }
@@ -279,10 +282,10 @@ function update(_time, delta) {
     }
     a.tremor     = 0;
     dissociation = 0;
-    // Charge accumulation
-    if (chargeHeld && gameState === 'aimed') {
+    // Auto charge while actively holding when aimed
+    if (raiseHeld && gameState === 'aimed') {
       a.chargeLevel = Math.min(1, a.chargeLevel + CHARGE_SPEED * dt);
-    } else if (!chargeHeld && gameState !== 'aimed') {
+    } else if (!raiseHeld) {
       a.chargeLevel = 0;
     }
 
@@ -341,37 +344,22 @@ function cycleMonitorMsg() {
 
 function onPointerDown(pointer) {
   if (pointer.rightButtonDown()) { startLower(); return; }
-  raiseHeld   = true;
-  lastPtrDown = Date.now();
+  raiseHeld = true;
 }
 
 function onPointerUp(pointer) {
   if (!pointer.leftButtonReleased()) return;
   raiseHeld = false;
-  if (Date.now() - lastPtrDown < 160 && a.gunHeight >= 0.85) {
-    if (gameMode === 'relief') a.shotCharge = a.chargeLevel;
+  onRelease();
+}
+
+function onRelease() {
+  if (a.gunHeight >= 0.85) {
+    if (gameMode === 'relief') { a.shotCharge = a.chargeLevel; a.chargeLevel = 0; }
     triggerShoot();
+  } else if (a.gunHeight > 0.01) {
+    startLower();
   }
-}
-
-// ─── Charge (relief mode) ─────────────────────────────────────────────────────
-
-function startCharge() {
-  // Music + boss: fire immediately
-  if (gameMode === 'music' || gameMode === 'boss') { triggerShoot(); return; }
-  // Relief dead-state: quick combo fire
-  if (gameState === 'dead') { a.shotCharge = 0; triggerShoot(); return; }
-  if (gameState !== 'aimed') return;
-  chargeHeld    = true;
-  a.chargeLevel = 0;
-}
-
-function releaseCharge() {
-  if (!chargeHeld) return;
-  chargeHeld   = false;
-  a.shotCharge = a.chargeLevel;
-  a.chargeLevel = 0;
-  triggerShoot();
 }
 
 // ─── Shoot ────────────────────────────────────────────────────────────────────
@@ -387,7 +375,7 @@ function triggerShoot() {
     sc.tweens.killTweensOf(a);
     sc.tweens.add({
       targets: a,
-      headTilt: 0, slump: 0, blood: 0,
+      headTilt: 0, slump: 0, blood: 0, headJolt: 0,
       headGone: 0, headFlyX: 0, headFlyY: 0, headFlyRot: 0,
       duration: 140, ease: 'Back.easeOut',
     });
@@ -398,14 +386,16 @@ function triggerShoot() {
   // Barrel position (shared)
   const lx     = a.slump * -38;
   const ly     = a.slump * 48;
-  const hx     = SX + lx * 0.95 - a.headTilt * 18;
+  const hx     = SX + lx * 0.95 - a.headTilt * 18 + a.headJolt;
   const hy     = HEAD_Y + ly * 0.95;
   const gpX    = hx + HEAD_R + 50, gpY = hy;
   const rEndX  = lerp(SX + 52, gpX, a.gunHeight);
   const rEndY  = lerp(DESK_Y - 5, gpY, a.gunHeight)
                + a.wobble * WOBBLE_AMP * a.gunHeight + a.tremor;
-  const barrelX = rEndX - 32;
-  const barrelY = rEndY;
+  // Barrel tip: gun points from wrist toward head (mirrors drawStickman)
+  const _gunAngle = Math.atan2(rEndY - hy, rEndX - hx);
+  const barrelX   = rEndX - 32 * Math.cos(_gunAngle);
+  const barrelY   = rEndY - 32 * Math.sin(_gunAngle);
 
   // ── Boss mode ──────────────────────────────────────────────────────────────
   if (gameMode === 'boss' && !bossDefeated) {
@@ -464,7 +454,11 @@ function triggerShoot() {
     sc.tweens.add({
       targets: a, bulletT: 1, duration: 75, ease: 'Linear',
       onComplete: () => {
-        sc.tweens.add({ targets: a, headPulse: 1.6, duration: 50, yoyo: true, ease: 'Power3' });
+        const cl = a.shotCharge;
+        sc.cameras.main.shake(80 + cl * 100, 0.010 + cl * 0.012);
+        // Head snaps left (bullet direction) then settles into death pose
+        a.headJolt = -(22 + cl * 18);
+        sc.tweens.add({ targets: a, headJolt: 0, duration: 280, ease: 'Back.easeOut' });
         sc.tweens.add({
           targets: a, flash: 1, duration: 45, yoyo: true,
           onYoyo: () => { a.blood = 1; },
@@ -629,7 +623,6 @@ function startLower() {
 
 function returnToIdle() {
   sc.tweens.killTweensOf(a);
-  chargeHeld = false;
 
   if (gameMode === 'boss') {
     resetBossMode();
@@ -650,7 +643,7 @@ function returnToIdle() {
   Object.assign(a, {
     flash:0, bulletT:0, headPulse:1, gunHeight:0,
     wobble:0, tremor:0, chargeLevel:0, shotCharge:0,
-    tauntArm:0, deflect:0, shootRecoil:0, deathStyle:0,
+    tauntArm:0, deflect:0, shootRecoil:0, deathStyle:0, headJolt:0,
   });
   bloodSpots       = [];
   blinkOn          = false;
@@ -711,7 +704,6 @@ function setMode(mode) {
   dissociation    = 0;
   wobbleAngle     = 0;
   reliefSwayAngle = 0;
-  chargeHeld      = false;
   a.wobble        = 0;
   a.tremor        = 0;
   a.chargeLevel   = 0;
@@ -742,19 +734,19 @@ function updateHint() {
   let hint = '';
   switch (gameState) {
     case 'idle':
-      hint = 'hold  J  (or left-click)  to raise gun'; break;
+      hint = 'hold any key  or  left-click  to raise gun'; break;
     case 'raising':
-      hint = 'keep holding  ·  release to hold position'; break;
+      hint = 'keep holding  ·  release when ready to fire'; break;
     case 'aimed':
       hint = gameMode === 'relief'
-        ? 'hold  K  to charge  ·  release to fire  ·  L  to lower'
+        ? 'charging...  release to fire  ·  right-click  to lower'
         : gameMode === 'boss'
-          ? 'K  →  shoot  ·  wait for shield to drop  ·  L  to abort'
-          : 'K  or quick-click  →  shoot  ·  L  or right-click  →  lower'; break;
+          ? 'release to shoot  ·  wait for shield to drop  ·  right-click  to abort'
+          : 'release to shoot  ·  right-click  to lower'; break;
     case 'dead':
       hint = (gameMode === 'boss' && bossDefeated)
-        ? 'BOSS DEFEATED  ·  L  or right-click  →  play again'
-        : 'hold  J  →  combo  ·  L  or right-click  →  lower gun'; break;
+        ? 'BOSS DEFEATED  ·  right-click  →  play again'
+        : 'hold any key  →  combo  ·  right-click  →  lower gun'; break;
   }
   document.getElementById('hint').textContent = hint;
 }
@@ -893,7 +885,7 @@ function drawHPBar() {
 function drawStickman() {
   const { bob, gunHeight, wobble, tremor, headTilt, slump, flash, blood,
           headPulse, headGone, headFlyX, headFlyY, headFlyRot, bulletT,
-          chargeLevel, shotCharge, tauntArm, shootRecoil, deathStyle } = a;
+          chargeLevel, shotCharge, tauntArm, shootRecoil, deathStyle, headJolt } = a;
 
   // Death style multipliers:
   // 0=slump(left)  1=snapback(right)  2=collapse(straight down)  3=blowout(same as 0)
@@ -904,7 +896,7 @@ function drawStickman() {
 
   const lx   = slump * DS_LX[ds];
   const ly   = slump * DS_LY[ds];
-  const hx   = SX + lx * 0.95 - headTilt * DS_HT[ds];
+  const hx   = SX + lx * 0.95 - headTilt * DS_HT[ds] + headJolt;
   const hy   = HEAD_Y + ly * 0.95;
   const sx   = SX + lx * 0.5;
   const sy   = SH_Y + ly * 0.5;
@@ -954,26 +946,32 @@ function drawStickman() {
   gfx.lineStyle(3, 0xdddddd);
   ln(sx + 12, sy + 10, rEndX, rEndY);
 
+  // Gun angle: barrel points from wrist TOWARD the head
+  // atan2(wristY - headY, wristX - headX) makes local -x aim at head
+  const gunAngle = Math.atan2(rEndY - hy, rEndX - hx);
+  // World-space barrel tip (32px ahead of wrist, in gun direction)
+  const btWorldX = rEndX - 32 * Math.cos(gunAngle);
+  const btWorldY = rEndY - 32 * Math.sin(gunAngle);
+
   // ── Gun body ──────────────────────────────────────────────────────────────
   if (gunHeight > 0.15) {
     const ga  = Math.min(1, (gunHeight - 0.15) / 0.5);
     const cl  = chargeLevel;
     const t   = Date.now() * 0.001;
-    const isCharging = gameMode === 'relief' && cl > 0.04;
+    const isCharging = gameMode === 'relief' && raiseHeld && cl > 0.04;
 
-    // Charge color: grey → yellow → orange → red → near-white-hot
-    const chargeCol  = !isCharging ? 0x999999
-                     : cl < 0.30   ? 0xddaa44
-                     : cl < 0.55   ? 0xff8800
-                     : cl < 0.80   ? 0xff4400
-                     :               0xff1100;
-    const barrelCol  = !isCharging ? 0x777777
-                     : cl < 0.30   ? 0xbb8833
-                     : cl < 0.55   ? 0xdd6600
-                     : cl < 0.80   ? 0xee3300
-                     :               0xff0000;
+    const chargeCol = !isCharging ? 0x999999
+                    : cl < 0.30   ? 0xddaa44
+                    : cl < 0.55   ? 0xff8800
+                    : cl < 0.80   ? 0xff4400
+                    :               0xff1100;
+    const barrelCol = !isCharging ? 0x777777
+                    : cl < 0.30   ? 0xbb8833
+                    : cl < 0.55   ? 0xdd6600
+                    : cl < 0.80   ? 0xee3300
+                    :               0xff0000;
 
-    // ── Pre-draw: energy stream along arm (shoulder → gun hand) ──────────
+    // Energy stream along arm (world-space, drawn before rotation)
     if (isCharging) {
       const armSX = sx + 12, armSY = sy + 10;
       for (let p = 0; p < 6; p++) {
@@ -984,63 +982,74 @@ function drawStickman() {
         gfx.fillStyle(chargeCol, pA);
         gfx.fillCircle(px, py, 2 + cl * 3);
       }
-
-      // Outer body halo (makes the whole gun look electrified)
-      gfx.fillStyle(chargeCol, cl * 0.28);
-      gfx.fillRect(rEndX - 37, rEndY - 13, 40, 26);
     }
 
-    // Gun parts — colour changes with charge
-    gfx.fillStyle(chargeCol, ga);
-    gfx.fillRect(rEndX - 22, rEndY - 5, 22, 10);   // slide / body
-    gfx.fillRect(rEndX - 14, rEndY + 5, 10, 14);   // grip
-    gfx.fillStyle(barrelCol, ga);
-    gfx.fillRect(rEndX - 32, rEndY - 4, 10,  6);   // barrel
+    // ── Draw gun rotated to match arm direction ───────────────────────────
+    gfx.save();
+    gfx.translateCanvas(rEndX, rEndY);
+    gfx.rotateCanvas(gunAngle);
+    // Local coords: (0,0) = hand/wrist, barrel points left (-x)
 
-    // ── Post-draw: barrel tip bloom + charge-progress arc ────────────────
+    // Halo behind gun when charging
     if (isCharging) {
-      const btX   = rEndX - 32, btY = rEndY;
+      gfx.fillStyle(chargeCol, cl * 0.25);
+      gfx.fillRect(-37, -13, 40, 26);
+    }
+
+    // Gun parts
+    gfx.fillStyle(chargeCol, ga);
+    gfx.fillRect(-22, -5, 22, 10);   // slide / body
+    gfx.fillRect(-14,  5, 10, 14);   // grip
+    gfx.fillStyle(barrelCol, ga);
+    gfx.fillRect(-32, -4, 10,  6);   // barrel
+
+    // Charge progress arc + bloom (in rotated local space)
+    if (isCharging) {
       const bloomR = 7 + cl * 22;
 
-      // Circular progress arc (fills clockwise from 12 o'clock)
+      // Circular progress arc from 12 o'clock
       gfx.lineStyle(2.5, chargeCol, cl * 0.95);
       gfx.beginPath();
-      gfx.arc(btX, btY, bloomR + 4, -Math.PI / 2, -Math.PI / 2 + cl * Math.PI * 2, false);
+      gfx.arc(-32, 0, bloomR + 4, -Math.PI / 2, -Math.PI / 2 + cl * Math.PI * 2, false);
       gfx.strokePath();
 
-      // Bloom layers
+      // Bloom
       gfx.fillStyle(chargeCol, cl * 0.42);
-      gfx.fillCircle(btX, btY, bloomR);
+      gfx.fillCircle(-32, 0, bloomR);
       gfx.fillStyle(chargeCol, cl * 0.90);
-      gfx.fillCircle(btX, btY, bloomR * 0.40);
+      gfx.fillCircle(-32, 0, bloomR * 0.40);
       gfx.fillStyle(0xffffff, cl * 0.80);
-      gfx.fillCircle(btX, btY, bloomR * 0.16);
+      gfx.fillCircle(-32, 0, bloomR * 0.16);
 
-      // Spark rays (appear from 65% charge)
+      // Spark rays at 65%+
       if (cl >= 0.65) {
         const rayFrac = (cl - 0.65) / 0.35;
-        const numRays = 8;
         const rayLen  = 6 + rayFrac * 22;
-        for (let i = 0; i < numRays; i++) {
-          const ang = (i / numRays) * Math.PI * 2 + t * 3.5;
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2 + t * 3.5;
           gfx.lineStyle(1.5, chargeCol, rayFrac * 0.85);
-          ln(btX + Math.cos(ang) * (bloomR + 1), btY + Math.sin(ang) * (bloomR + 1),
-             btX + Math.cos(ang) * (bloomR + 1 + rayLen), btY + Math.sin(ang) * (bloomR + 1 + rayLen));
+          ln(-32 + Math.cos(ang) * (bloomR + 1), Math.sin(ang) * (bloomR + 1),
+             -32 + Math.cos(ang) * (bloomR + 1 + rayLen), Math.sin(ang) * (bloomR + 1 + rayLen));
         }
       }
 
-      // Full-charge: pulsing ring + red screen edge vignette
+      // Full charge: pulsing ring + vignette
       if (cl >= 0.85) {
         const pulse = 0.5 + 0.5 * Math.sin(t * 18);
         gfx.lineStyle(3, 0xff1100, pulse * 0.9);
-        gfx.strokeCircle(btX, btY, bloomR + 8);
-        // Extra inner bright ring
+        gfx.strokeCircle(-32, 0, bloomR + 8);
         gfx.lineStyle(1.5, 0xffffff, pulse * 0.55);
-        gfx.strokeCircle(btX, btY, bloomR * 0.55);
-        // Screen vignette
-        gfx.fillStyle(0xff0000, pulse * 0.055);
-        gfx.fillRect(0, 0, W, H);
+        gfx.strokeCircle(-32, 0, bloomR * 0.55);
       }
+    }
+
+    gfx.restore();
+
+    // Screen vignette at full charge (world-space, after restore)
+    if (isCharging && cl >= 0.85) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 18);
+      gfx.fillStyle(0xff0000, pulse * 0.055);
+      gfx.fillRect(0, 0, W, H);
     }
   }
 
@@ -1100,7 +1109,7 @@ function drawStickman() {
 
   // Muzzle flash (scaled by charge in relief mode)
   if (flash > 0) {
-    const fx    = rEndX - 32, fy = rEndY;
+    const fx    = btWorldX, fy = btWorldY;
     const boost = 1 + shotCharge * 1.6;
     gfx.fillStyle(0xffdd00, flash * 0.85);
     gfx.fillCircle(fx, fy, 20 * boost);
