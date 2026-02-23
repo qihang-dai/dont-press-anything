@@ -45,9 +45,10 @@ const DISSOC_PER_SHOT = 0.38;
 const DISSOC_DECAY    = 0.20;
 
 // Relief mode
-const CHARGE_SPEED     = 0.65;
-const RELIEF_SWAY_FREQ = 0.35;
-const RELIEF_SWAY_AMP  = 0.13;
+const CHARGE_SPEED      = 0.65;
+const RELIEF_SWAY_FREQ  = 0.35;
+const RELIEF_SWAY_AMP   = 0.30;  // visible sway (±12px at temple)
+const RELIEF_MISS_CHANCE = 0.08; // 8% random miss for drama
 
 // Boss mode
 const BOSS_MAX_HP       = 5;
@@ -111,6 +112,7 @@ const a = {
   tauntArm:    0,   // boss taunt (0→1→0)
   deflect:     0,   // boss shield deflect flash
   shootRecoil: 0,   // recoil kick on fire (relief mode)
+  deathStyle:  0,   // 0=slump 1=snapback 2=collapse 3=blowout
 };
 
 // ─── Scene objects ────────────────────────────────────────────────────────────
@@ -436,8 +438,10 @@ function triggerShoot() {
 
   // ── Relief / music mode ───────────────────────────────────────────────────
   const wobbleNorm = a.wobble;
-  const isHit     = gameMode === 'relief' ? true : Math.abs(wobbleNorm) < HIT_WINDOW;
-  const isPerfect = gameMode === 'relief' ? true : Math.abs(wobbleNorm) < PERFECT_WINDOW;
+  const isHit     = gameMode === 'relief'
+    ? (Math.random() > RELIEF_MISS_CHANCE)          // mostly hits, ~8% rare miss
+    : Math.abs(wobbleNorm) < HIT_WINDOW;
+  const isPerfect = gameMode === 'relief' ? isHit : Math.abs(wobbleNorm) < PERFECT_WINDOW;
 
   if (gameMode === 'music') dissociation = Math.min(1, dissociation + DISSOC_PER_SHOT);
 
@@ -584,7 +588,21 @@ function doKill() {
   }
 
   gameState = 'dead';
-  sc.tweens.add({ targets: a, headTilt: 1, slump: 1, duration: 380, ease: 'Power2' });
+
+  // Pick a random death style
+  // 0=slump  1=snapback  2=collapse  3=blowout(head pops)
+  const style = Phaser.Math.Between(0, 3);
+  a.deathStyle = style;
+
+  if (style === 3) {
+    // Blowout: head pops off immediately regardless of combo
+    blowHeadOff();
+  }
+
+  const dur  = style === 1 ? 190 : style === 2 ? 560 : 370;
+  const ease = style === 1 ? 'Back.easeOut' : style === 2 ? 'Power3' : 'Power2';
+  sc.tweens.add({ targets: a, headTilt: 1, slump: 1, duration: dur, ease });
+
   showComboText();
   cycleMonitorMsg();
   updateHint();
@@ -632,7 +650,7 @@ function returnToIdle() {
   Object.assign(a, {
     flash:0, bulletT:0, headPulse:1, gunHeight:0,
     wobble:0, tremor:0, chargeLevel:0, shotCharge:0,
-    tauntArm:0, deflect:0, shootRecoil:0,
+    tauntArm:0, deflect:0, shootRecoil:0, deathStyle:0,
   });
   bloodSpots       = [];
   blinkOn          = false;
@@ -875,11 +893,18 @@ function drawHPBar() {
 function drawStickman() {
   const { bob, gunHeight, wobble, tremor, headTilt, slump, flash, blood,
           headPulse, headGone, headFlyX, headFlyY, headFlyRot, bulletT,
-          chargeLevel, shotCharge, tauntArm, deflect, shootRecoil } = a;
+          chargeLevel, shotCharge, tauntArm, shootRecoil, deathStyle } = a;
 
-  const lx   = slump * -38;
-  const ly   = slump * 48;
-  const hx   = SX + lx * 0.95 - headTilt * 18;
+  // Death style multipliers:
+  // 0=slump(left)  1=snapback(right)  2=collapse(straight down)  3=blowout(same as 0)
+  const DS_LX = [-38,  28, -14, -38];
+  const DS_LY = [ 48,  18,  78,  48];
+  const DS_HT = [ 18, -22,   7,  18]; // headTilt direction (negative = tilts right)
+  const ds = Math.min(3, Math.max(0, deathStyle | 0));
+
+  const lx   = slump * DS_LX[ds];
+  const ly   = slump * DS_LY[ds];
+  const hx   = SX + lx * 0.95 - headTilt * DS_HT[ds];
   const hy   = HEAD_Y + ly * 0.95;
   const sx   = SX + lx * 0.5;
   const sy   = SH_Y + ly * 0.5;
@@ -919,74 +944,104 @@ function drawStickman() {
   // Right arm (gun arm) — recoil applied when shot fires in relief mode
   const tpX   = SX + 52,          tpY = kbY + bobOff;
   const gpX   = hx + HEAD_R + 50, gpY = hy;
-  const recoilY = shootRecoil * 18; // push arm up on fire
+  const recoilY = shootRecoil * 18;
+  // High-charge anticipation: arm trembles before release
+  const chargeJitter = (gameMode === 'relief' && chargeLevel > 0.55)
+    ? (Math.random() - 0.5) * ((chargeLevel - 0.55) / 0.45) * 9 : 0;
   const rEndX  = lerp(tpX, gpX, gunHeight);
-  const rEndY  = lerp(tpY, gpY, gunHeight) + wobble * WOBBLE_AMP * gunHeight + tremor - recoilY * gunHeight;
+  const rEndY  = lerp(tpY, gpY, gunHeight) + wobble * WOBBLE_AMP * gunHeight
+               + tremor - recoilY * gunHeight + chargeJitter;
   gfx.lineStyle(3, 0xdddddd);
   ln(sx + 12, sy + 10, rEndX, rEndY);
 
-  // Gun body
+  // ── Gun body ──────────────────────────────────────────────────────────────
   if (gunHeight > 0.15) {
-    const ga = Math.min(1, (gunHeight - 0.15) / 0.5);
+    const ga  = Math.min(1, (gunHeight - 0.15) / 0.5);
+    const cl  = chargeLevel;
+    const t   = Date.now() * 0.001;
+    const isCharging = gameMode === 'relief' && cl > 0.04;
 
-    // ── Charge glow on gun body (relief mode) ────────────────────────────
-    if (gameMode === 'relief' && chargeLevel > 0.05) {
-      // Energy crackles running along the gun body toward barrel
-      const t = Date.now() * 0.001;
-      const cl = chargeLevel;
+    // Charge color: grey → yellow → orange → red → near-white-hot
+    const chargeCol  = !isCharging ? 0x999999
+                     : cl < 0.30   ? 0xddaa44
+                     : cl < 0.55   ? 0xff8800
+                     : cl < 0.80   ? 0xff4400
+                     :               0xff1100;
+    const barrelCol  = !isCharging ? 0x777777
+                     : cl < 0.30   ? 0xbb8833
+                     : cl < 0.55   ? 0xdd6600
+                     : cl < 0.80   ? 0xee3300
+                     :               0xff0000;
 
-      // Full gun body glow — color shifts grey → yellow → orange → red
-      const glowHex = cl < 0.35 ? 0xffee44 : cl < 0.65 ? 0xff8800 : cl < 0.85 ? 0xff4400 : 0xff1100;
-      const bodyGlowAlpha = cl * 0.55;
-
-      // Outer halo on entire gun rect
-      gfx.fillStyle(glowHex, bodyGlowAlpha * 0.35);
-      gfx.fillRect(rEndX - 36, rEndY - 11, 36, 22);
-      gfx.fillStyle(glowHex, bodyGlowAlpha * 0.6);
-      gfx.fillRect(rEndX - 34, rEndY - 8,  34, 16);
-
-      // Moving energy crackle lines along barrel (3 pulses at offsets)
-      for (let p = 0; p < 3; p++) {
-        const phase  = (t * 4.5 + p * 0.33) % 1;          // 0..1 along barrel
-        const cx     = rEndX - 32 + phase * 32;             // barrel start → gun end
-        const jitter = (Math.sin(t * 12 + p * 2.1)) * 3;
-        const cAlpha = cl * (1 - Math.abs(phase - 0.5) * 1.5) * 0.9;
-        gfx.fillStyle(glowHex, Math.max(0, cAlpha));
-        gfx.fillRect(cx - 3, rEndY - 3 + jitter, 6, 6);
+    // ── Pre-draw: energy stream along arm (shoulder → gun hand) ──────────
+    if (isCharging) {
+      const armSX = sx + 12, armSY = sy + 10;
+      for (let p = 0; p < 6; p++) {
+        const phase = ((t * 5.0 + p / 6) % 1);
+        const px    = lerp(armSX, rEndX, phase);
+        const py    = lerp(armSY, rEndY, phase);
+        const pA    = cl * Math.max(0, 1 - Math.abs(phase - 0.5) * 2.4) * 0.85;
+        gfx.fillStyle(chargeCol, pA);
+        gfx.fillCircle(px, py, 2 + cl * 3);
       }
 
-      // Bright barrel tip glow
-      const btX    = rEndX - 32, btY = rEndY;
-      const glowR  = 8 + cl * 18;
-      gfx.fillStyle(glowHex, cl * 0.5);
-      gfx.fillCircle(btX, btY, glowR);
-      gfx.fillStyle(glowHex, cl * 0.95);
-      gfx.fillCircle(btX, btY, glowR * 0.4);
-      gfx.fillStyle(0xffffff, cl * 0.7);
-      gfx.fillCircle(btX, btY, glowR * 0.18);
-
-      // Pulsing outer ring at full charge
-      if (cl >= 0.85) {
-        const pulse = 0.55 + 0.45 * Math.sin(Date.now() * 0.014);
-        gfx.lineStyle(2, glowHex, pulse * 0.8);
-        gfx.strokeCircle(btX, btY, glowR + 5);
-        // Extra spark rays at full charge
-        for (let i = 0; i < 6; i++) {
-          const ang = (i / 6) * Math.PI * 2 + t * 3;
-          const r1  = glowR + 4, r2 = glowR + 9 + pulse * 5;
-          gfx.lineStyle(1.5, glowHex, pulse * 0.7);
-          ln(btX + Math.cos(ang) * r1, btY + Math.sin(ang) * r1,
-             btX + Math.cos(ang) * r2, btY + Math.sin(ang) * r2);
-        }
-      }
+      // Outer body halo (makes the whole gun look electrified)
+      gfx.fillStyle(chargeCol, cl * 0.28);
+      gfx.fillRect(rEndX - 37, rEndY - 13, 40, 26);
     }
 
-    // Gun parts (drawn over glow)
-    gfx.fillStyle(0x999999, ga);
+    // Gun parts — colour changes with charge
+    gfx.fillStyle(chargeCol, ga);
     gfx.fillRect(rEndX - 22, rEndY - 5, 22, 10);   // slide / body
     gfx.fillRect(rEndX - 14, rEndY + 5, 10, 14);   // grip
-    gfx.fillStyle(0x777777, ga);
+    gfx.fillStyle(barrelCol, ga);
     gfx.fillRect(rEndX - 32, rEndY - 4, 10,  6);   // barrel
+
+    // ── Post-draw: barrel tip bloom + charge-progress arc ────────────────
+    if (isCharging) {
+      const btX   = rEndX - 32, btY = rEndY;
+      const bloomR = 7 + cl * 22;
+
+      // Circular progress arc (fills clockwise from 12 o'clock)
+      gfx.lineStyle(2.5, chargeCol, cl * 0.95);
+      gfx.beginPath();
+      gfx.arc(btX, btY, bloomR + 4, -Math.PI / 2, -Math.PI / 2 + cl * Math.PI * 2, false);
+      gfx.strokePath();
+
+      // Bloom layers
+      gfx.fillStyle(chargeCol, cl * 0.42);
+      gfx.fillCircle(btX, btY, bloomR);
+      gfx.fillStyle(chargeCol, cl * 0.90);
+      gfx.fillCircle(btX, btY, bloomR * 0.40);
+      gfx.fillStyle(0xffffff, cl * 0.80);
+      gfx.fillCircle(btX, btY, bloomR * 0.16);
+
+      // Spark rays (appear from 65% charge)
+      if (cl >= 0.65) {
+        const rayFrac = (cl - 0.65) / 0.35;
+        const numRays = 8;
+        const rayLen  = 6 + rayFrac * 22;
+        for (let i = 0; i < numRays; i++) {
+          const ang = (i / numRays) * Math.PI * 2 + t * 3.5;
+          gfx.lineStyle(1.5, chargeCol, rayFrac * 0.85);
+          ln(btX + Math.cos(ang) * (bloomR + 1), btY + Math.sin(ang) * (bloomR + 1),
+             btX + Math.cos(ang) * (bloomR + 1 + rayLen), btY + Math.sin(ang) * (bloomR + 1 + rayLen));
+        }
+      }
+
+      // Full-charge: pulsing ring + red screen edge vignette
+      if (cl >= 0.85) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 18);
+        gfx.lineStyle(3, 0xff1100, pulse * 0.9);
+        gfx.strokeCircle(btX, btY, bloomR + 8);
+        // Extra inner bright ring
+        gfx.lineStyle(1.5, 0xffffff, pulse * 0.55);
+        gfx.strokeCircle(btX, btY, bloomR * 0.55);
+        // Screen vignette
+        gfx.fillStyle(0xff0000, pulse * 0.055);
+        gfx.fillRect(0, 0, W, H);
+      }
+    }
   }
 
   // Aim ring + beat track (music mode)
